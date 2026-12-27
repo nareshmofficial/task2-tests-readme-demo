@@ -1,153 +1,262 @@
-﻿# PulseChat â€” Persistent Streaming Chat Application
+# PulseChat — Persistent Streaming Chat Application
 
-Full-stack AI chat application with FastAPI, SQLAlchemy (PostgreSQL schema + SQLite local mirror), SSE streaming, sliding-window memory, DB-backed rate limiting, `tenacity` retries, per-session and per-API-key cost tracking, a secure browser UI (with a **Stop generating** button), and automated tests.
+A full-stack AI chat application built with FastAPI and SQLAlchemy. It supports persistent chat sessions, Server-Sent Events (SSE) streaming, sliding-window conversation memory, API-key authentication, database-backed rate limiting, token and cost tracking, retry handling, and a browser interface with a **Stop generating** button.
 
-Folder: `task2-tests-readme-demo` · Branch: `feature/tests-readme-demo`
+> **Repository:** `task2-tests-readme-demo`  
+> **Development branch:** `feature/tests-readme-demo`
+
+## Features
+
+- Create, list, load, and delete chat sessions.
+- Persist user and assistant messages in the database.
+- Stream assistant responses progressively using SSE.
+- Authenticate API requests using the `X-API-Key` header.
+- Store only hashed API keys where supported by the application.
+- Keep full conversation history in the database and send only a bounded recent window to the LLM.
+- Enforce a configurable per-API-key rate limit and return `429` with `Retry-After`.
+- Track input/output tokens and estimated USD cost by message, session, and API key.
+- Retry transient LLM errors with exponential backoff using Tenacity.
+- Stop an in-progress browser request with `AbortController`.
+- Run automated tests with pytest.
 
 ## Architecture
 
 ```text
-â”Œâ”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”      HTTPS / SSE (X-API-Key)      â”Œâ”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”
-â”‚   Browser Frontend     â”‚ â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â–º â”‚       FastAPI Backend        â”‚
-â”‚  frontend/index.html   â”‚ â—„â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€ â”‚         app/main.py          â”‚
-â”‚                        â”‚   text/event-stream + Retry-After â”‚                              â”‚
-â”‚ â€¢ Settings modal       â”‚                                   â”‚ â€¢ CORS allowlist             â”‚
-â”‚   (localStorage key)   â”‚                                   â”‚ â€¢ X-API-Key auth (SHA-256)   â”‚
-â”‚ â€¢ Session list         â”‚                                   â”‚ â€¢ DB rate limiter (20/hr)    â”‚
-â”‚ â€¢ Progressive stream   â”‚                                   â”‚ â€¢ Sliding-window memory      â”‚
-â”‚ â€¢ Stop generating      â”‚                                   â”‚ â€¢ Token & USD cost tracker   â”‚
-â”‚   (AbortController)    â”‚                                   â”‚ â€¢ tenacity retries           â”‚
-â””â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”˜                                   â””â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”¬â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”˜
-                                                                            â”‚
-                                                  â”Œâ”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”´â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”
-                                                  â–¼                                                   â–¼
-                                     â”Œâ”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”                        â”Œâ”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”
-                                     â”‚ PostgreSQL / SQLite DB â”‚                        â”‚   LLM Provider Layer     â”‚
-                                     â”‚  sessions & messages   â”‚                        â”‚ OpenAI stream / mock     â”‚
-                                     â”‚  parameterised queries â”‚                        â”‚ (tenacity exp. backoff)  â”‚
-                                     â””â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”˜                        â””â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”˜
++---------------------------+       HTTPS / SSE        +---------------------------+
+|       Browser UI          |  <-------------------->  |       FastAPI API         |
+|      frontend/index.html  |       X-API-Key          |         app/main.py       |
+|                           |                           |                           |
+| - API key settings        |                           | - Authentication          |
+| - Session list            |                           | - Session/message routes  |
+| - Streaming chat          |                           | - Rate limiting           |
+| - Stop generating         |                           | - Sliding-window memory   |
++---------------------------+                           | - Token/cost tracking     |
+                                                        | - LLM retries             |
+                                                        +-------------+-------------+
+                                                                      |
+                                             +------------------------+----------------------+
+                                             |                                               |
+                                  +----------v-----------+                       +-----------v----------+
+                                  | PostgreSQL / SQLite  |                       |     LLM provider      |
+                                  | sessions, messages   |                       | OpenAI or mock mode   |
+                                  +----------------------+                       +----------------------+
 ```
 
-## Project Structure
+## Project structure
 
 ```text
 chat-app/
-â”œâ”€â”€ app/
-â”‚   â”œâ”€â”€ __init__.py
-â”‚   â”œâ”€â”€ auth.py          # Constant-time X-API-Key check + SHA-256 hashing
-â”‚   â”œâ”€â”€ config.py        # Settings via pydantic-settings (.env)
-â”‚   â”œâ”€â”€ cost.py          # tiktoken counting + per-model USD pricing
-â”‚   â”œâ”€â”€ database.py      # SQLAlchemy engine, SessionLocal, Base, init_db()
-â”‚   â”œâ”€â”€ llm.py           # Streaming LLM client (OpenAI + mock) & tenacity retries
-â”‚   â”œâ”€â”€ main.py          # FastAPI app factory, CORS, lifespan, static frontend
-â”‚   â”œâ”€â”€ memory.py        # Sliding-window trimmer applied to full DB history
-â”‚   â”œâ”€â”€ models.py        # ORM models: sessions & messages
-â”‚   â”œâ”€â”€ rate_limit.py    # DB-backed 20 msgs / API key / hour limiter (429 + Retry-After)
-â”‚   â”œâ”€â”€ routes.py        # Protected REST & SSE endpoints
-â”‚   â””â”€â”€ schemas.py       # Pydantic request/response schemas
-â”œâ”€â”€ frontend/
-â”‚   â””â”€â”€ index.html       # Progressive SSE chat UI (Settings modal + Stop generating)
-â”œâ”€â”€ tests/
-â”‚   â”œâ”€â”€ conftest.py
-â”‚   â”œâ”€â”€ test_sessions.py
-â”‚   â”œâ”€â”€ test_chat_streaming.py
-â”‚   â”œâ”€â”€ test_rate_limit_usage.py
-â”‚   â””â”€â”€ test_frontend_cors_and_edges.py
-â”œâ”€â”€ .env.example
-â”œâ”€â”€ docker-compose.yml   # PostgreSQL 16 service
-â”œâ”€â”€ pytest.ini           # Coverage + pytest-asyncio configuration
-â”œâ”€â”€ requirements.txt
-â””â”€â”€ schema.sql           # Explicit PostgreSQL DDL
+├── app/
+│   ├── __init__.py
+│   ├── auth.py          # API-key validation and hashing
+│   ├── config.py        # Environment-based settings
+│   ├── cost.py          # Token counting and cost calculation
+│   ├── database.py      # SQLAlchemy engine and session management
+│   ├── llm.py           # Streaming LLM client and retry logic
+│   ├── main.py          # FastAPI application, lifespan and CORS
+│   ├── memory.py        # Sliding-window conversation trimming
+│   ├── models.py        # Session and message ORM models
+│   ├── rate_limit.py    # Database-backed request limiter
+│   ├── routes.py        # REST and streaming endpoints
+│   └── schemas.py       # Pydantic schemas
+├── frontend/
+│   └── index.html       # Browser chat interface
+├── tests/
+│   ├── conftest.py
+│   ├── test_sessions.py
+│   ├── test_chat_streaming.py
+│   ├── test_rate_limit_usage.py
+│   └── test_frontend_cors_and_edges.py
+├── .env.example
+├── docker-compose.yml
+├── pytest.ini
+├── requirements.txt
+└── schema.sql
 ```
 
-## Setup & `.env.example`
+## Requirements
+
+- Python 3.10 or newer (Python 3.12 recommended)
+- Git
+- Docker Desktop (only if using the PostgreSQL option)
+- An OpenAI API key for live model responses; mock mode can be used for local development and tests
+
+## Setup
+
+### 1. Clone the repository
 
 ```bash
+git clone https://github.com/nareshmofficial/task2-tests-readme-demo.git
+cd task2-tests-readme-demo
+```
+
+### 2. Create and activate a virtual environment
+
+**Windows PowerShell:**
+
+```powershell
+py -3.12 -m venv .venv
+.\.venv\Scripts\Activate.ps1
+```
+
+**macOS/Linux:**
+
+```bash
+python3 -m venv .venv
+source .venv/bin/activate
+```
+
+### 3. Install dependencies
+
+```bash
+python -m pip install --upgrade pip
 pip install -r requirements.txt
+```
+
+### 4. Configure environment variables
+
+**Windows PowerShell:**
+
+```powershell
+Copy-Item .env.example .env
+```
+
+**macOS/Linux:**
+
+```bash
 cp .env.example .env
 ```
 
-Key settings in [`.env.example`](./.env.example):
+Edit `.env` and set your own API keys and database configuration. Do not commit `.env` or real credentials to GitHub.
 
-| Variable | Default in `.env.example` | Description |
-| --- | --- | --- |
-| `DATABASE_URL` | `postgresql+psycopg2://postgres:postgres@localhost:5432/chat_app` | PostgreSQL DSN (use `sqlite:///./chat_app.db` for local dev without Docker) |
-| `API_KEYS` | `dev-key-123,second-key-456` | Comma-separated allowed keys for `X-API-Key` |
-| `CORS_ORIGINS` | `http://127.0.0.1:8000,http://localhost:8000,...` | Explicit CORS origin allowlist (`Retry-After` is exposed) |
-| `LLM_PROVIDER` | `auto` | `auto` (OpenAI if key set, else mock), `openai`, or `mock` |
-| `OPENAI_API_KEY` | `your-openai-api-key-here` | Provider key (never committed or sent to browser) |
-| `DEFAULT_MODEL` | `gpt-4o-mini` | Default chat model |
-| `LLM_MAX_RETRIES` | `3` | `tenacity` retry attempts for transient LLM errors |
-| `SLIDING_WINDOW_MAX_MESSAGES` | `10` | Max recent messages sent to LLM |
-| `SLIDING_WINDOW_MAX_TOKENS` | `2000` | Max prompt tokens kept in sliding window |
-| `RATE_LIMIT_MAX_MESSAGES` | `20` | Max user messages per API key per window |
-| `RATE_LIMIT_WINDOW_SECONDS` | `3600` | Rolling rate-limit window (1 hour) |
+## Environment configuration
 
-## Run Commands
+The following settings are documented in `.env.example`. Check that file for the exact defaults used by this repository.
+
+| Variable | Purpose |
+|---|---|
+| `DATABASE_URL` | PostgreSQL or local SQLite connection string |
+| `API_KEYS` | Comma-separated development API keys accepted by the API |
+| `CORS_ORIGINS` | Allowed browser origins |
+| `LLM_PROVIDER` | Select automatic, OpenAI, or mock provider mode |
+| `OPENAI_API_KEY` | Secret key for the OpenAI provider; keep it server-side |
+| `DEFAULT_MODEL` | Default model name |
+| `LLM_MAX_RETRIES` | Maximum retry attempts for transient provider failures |
+| `SLIDING_WINDOW_MAX_MESSAGES` | Maximum recent conversation messages sent to the model |
+| `SLIDING_WINDOW_MAX_TOKENS` | Token budget for the conversation window |
+| `RATE_LIMIT_MAX_MESSAGES` | Maximum user messages allowed per API key in the configured window |
+| `RATE_LIMIT_WINDOW_SECONDS` | Rate-limit window duration in seconds |
+
+## Database
+
+The repository includes `schema.sql` for the PostgreSQL schema and SQLAlchemy models in `app/models.py`.
+
+Main tables:
+
+- **`sessions`** — session ID, owning API-key hash, title/model, token totals, estimated cost, and timestamps.
+- **`messages`** — message ID, session foreign key, role, content, token count, estimated cost, model, and creation timestamp.
+
+The `messages.session_id` foreign key references `sessions.id` and is configured for cascading deletion in the schema. SQLite can be used for local development; PostgreSQL can be started with Docker Compose.
+
+### Start PostgreSQL (optional)
 
 ```bash
-# Option A: Start PostgreSQL via Docker
 docker compose up -d
-
-# Option B: Quick local dev without Docker (SQLite mirror of schema.sql)
-# Set DATABASE_URL=sqlite:///./chat_app.db in .env
-
-# Start FastAPI server
-uvicorn app.main:app --reload --port 8000
-
-# Open UI & Swagger docs
-# Frontend: http://127.0.0.1:8000/
-# API Docs: http://127.0.0.1:8000/docs
-
-# Run test suite with coverage report (target >= 80%)
-pytest -v
 ```
 
-> **Note:** On first load in the browser, open **Settings** and enter an API key from your `.env` (no key is hardcoded in `frontend/index.html`).
+For local development without Docker, configure `DATABASE_URL` in `.env` to use SQLite, for example:
 
-## Database Schema (PostgreSQL)
+```env
+DATABASE_URL=sqlite:///./chat_app.db
+```
 
-See [`schema.sql`](./schema.sql) and [`app/models.py`](./app/models.py):
+## Run the application
 
-- **`sessions`**: `id`, `api_key_hash`, `title`, `model`, `input_tokens`, `output_tokens`, `total_tokens`, `total_cost_usd`, `created_at`, `updated_at`
-- **`messages`**: `id`, `session_id` (FK â†’ `sessions.id` `ON DELETE CASCADE`), `role`, `content`, `tokens`, `cost_usd`, `model`, `created_at`
+From the project root, with the virtual environment activated:
 
-## API List
+```bash
+uvicorn app.main:app --reload --port 8000
+```
 
-All API endpoints below require the `X-API-Key` header (`401 Unauthorized` if missing or invalid).
+Open these URLs:
+
+- Browser app: `http://127.0.0.1:8000/`
+- Interactive API documentation: `http://127.0.0.1:8000/docs`
+- Health check: `http://127.0.0.1:8000/health`
+
+When the browser UI first opens, use **Settings** to enter an API key configured in `.env`. Do not put secret API keys directly into frontend source code.
+
+## API endpoints
+
+All application endpoints except the health check require the `X-API-Key` request header.
 
 | Method | Endpoint | Description |
-| --- | --- | --- |
-| `POST` | `/sessions` | Create a new chat session (`201 Created`) |
-| `GET` | `/sessions` | List sessions owned by the caller's API key |
-| `GET` | `/sessions/{id}/messages` | Load full persisted history + session token/cost totals |
-| `DELETE` | `/sessions/{id}` | Delete a session and cascade-delete its messages |
-| `POST` | `/sessions/{id}/chat` | Enforce rate limit, save user message, apply sliding window to full DB history, stream SSE reply (`StreamingResponse`), persist final assistant message & usage |
-| `GET` | `/usage` | *(Bonus)* Per-API-key usage summary: sessions, messages, tokens, USD cost, and rate-limit quota |
-| `GET` | `/health` | Health check (database dialect & active LLM provider) |
+|---|---|---|
+| `POST` | `/sessions` | Create a chat session |
+| `GET` | `/sessions` | List sessions belonging to the caller |
+| `GET` | `/sessions/{id}/messages` | Retrieve persisted messages and session usage totals |
+| `DELETE` | `/sessions/{id}` | Delete a session and its messages |
+| `POST` | `/sessions/{id}/chat` | Submit a message and receive a streamed SSE response |
+| `GET` | `/usage` | View API-key usage and rate-limit information |
+| `GET` | `/health` | Check application health and provider/database information |
 
-## 5-Minute Demo Script
+Example authenticated request:
 
-1. **0:00â€“0:45 Â· Auth & Settings**: Open `http://127.0.0.1:8000/`, show the empty **API key not set** state (and confirm no key is hardcoded in DevTools â†’ View Source). Open **Settings**, enter a valid key, and save.
-2. **0:45â€“1:45 Â· New Session & Streaming Answer**: Click **+ New Session**, send `"My name is Priya and my secret is ALPHA-99."`, and point out progressive token streaming, blinking cursor, sliding-window metadata, and the red **â–  Stop generating** button (trigger it once on a second prompt to demonstrate `AbortController`).
-3. **1:45â€“2:30 Â· History Reload & Session Isolation**: Refresh the page or click a second session to show messages reload from the database, then ask `"What is my name?"` in Session B to prove sessions are strictly isolated.
-4. **2:30â€“3:45 Â· Rate Limit (`429`)**: Send messages until hitting the 21st message in an hour (or set `RATE_LIMIT_MAX_MESSAGES=3` temporarily). Show the amber rate-limit banner with the live `Retry-After` countdown and HTTP `429 {"detail": "Rate limit exceeded"}`.
-5. **3:45â€“4:30 Â· Usage Report (`GET /usage`)**: Show the sidebar quota meter and call `GET /usage` (or Swagger `/docs`) displaying masked key prefix, total sessions/messages, input/output tokens, USD cost, and per-session breakdown.
-6. **4:30â€“5:00 Â· Tests & Q&A**: Run `pytest -v` showing passing tests and >80% coverage, then address the architecture Q&A below.
+```bash
+curl -H "X-API-Key: YOUR_API_KEY" http://127.0.0.1:8000/sessions
+```
+
+## Conversation memory
+
+Every chat request loads the persisted conversation history from the database. The sliding-window logic then selects a bounded recent portion of that history according to the configured message and token limits before sending it to the LLM. This keeps prompts within a predictable budget while retaining the full history for later reloads.
+
+## Rate limiting and cost tracking
+
+The rate limiter applies a configurable rolling quota per API key. When the quota is exceeded, the API returns HTTP `429` and a `Retry-After` header. Token usage and estimated cost are tracked at message and session level and are summarized by the usage endpoint.
+
+Cost estimates depend on the model and pricing configuration; they should be treated as estimates rather than provider invoices.
+
+## Run tests and coverage
+
+```bash
+pytest -v
+pytest --cov=app --cov-report=term-missing
+```
+
+The project task target is **at least 80% coverage**. Report the actual coverage printed by your local test run rather than assuming a percentage.
+
+## Five-minute demo plan
+
+1. **Authentication and settings:** Open the browser app and enter a valid API key in Settings.
+2. **New session and streaming:** Create a session, send a prompt, and show the response arriving progressively.
+3. **Stop generating:** Start a longer response and click **Stop generating** to demonstrate client-side cancellation.
+4. **History reload and isolation:** Refresh the page and show that the session history reloads. Create another session and verify its conversation is separate.
+5. **Rate limit and usage:** Demonstrate the configured rate limit and the `429` response, then open `/usage` to show token and cost information.
+6. **Tests:** Run `pytest -v` and `pytest --cov=app --cov-report=term-missing` and show the actual results.
 
 ## Prepared Q&A
 
 ### What if the LLM is down?
-- **Automatic retries with backoff**: `app/llm.py` wraps provider calls with `tenacity` (`stop_after_attempt`, `wait_exponential`) for transient errors (`RateLimitError`, `APITimeoutError`, `APIConnectionError`, `InternalServerError`, `TimeoutError`, `ConnectionError`).
-- **Timeouts & fail-fast**: OpenAI client requests enforce `LLM_TIMEOUT_SECONDS` (default 30s) with `max_retries=0` so retries are controlled solely by `tenacity` (avoiding multiplied retry storms).
-- **Graceful user experience**: If retries are exhausted, the stream emits a structured SSE `error` event with a friendly message (*"I'm sorry, I'm having trouble connecting to the AI service right now. Please try again in a moment."*) â€” never leaking stack traces or upstream 5xx bodies.
-- **Billing & history safety**: Failed assistant turns persist with `tokens=0` and `cost_usd=0.0`, while server-side logs capture the real exception for debugging and alerting.
-- **Next steps in production**: Add a circuit breaker, a secondary fallback provider (e.g., Anthropic/Gemini when OpenAI is degraded), and a `/health` probe.
+
+The application retries transient provider failures with exponential backoff using Tenacity. If the provider remains unavailable after the configured attempts, the application should return a controlled error to the client rather than expose internal stack traces. In a production deployment, useful next steps include a circuit breaker, provider fallback, alerting, and health monitoring.
 
 ### How do you control cost?
-- **Sliding-window memory (`app/memory.py`)**: Every call sends only the system prompt plus the most recent messages within both `SLIDING_WINDOW_MAX_MESSAGES` (10) and `SLIDING_WINDOW_MAX_TOKENS` (2000), preventing unbounded quadratic prompt growth while still keeping full history persisted in the DB.
-- **Per-API-key rate limiting (`app/rate_limit.py`)**: Rolling database quota caps each key at 20 user messages/hour and returns `429` + `Retry-After`, stopping runaway scripts or abusive clients before calling the LLM.
-- **Default cost-efficient model**: Uses `gpt-4o-mini` ($0.15/1M input, $0.60/1M output) instead of heavier models unless explicitly selected.
-- **Accurate token & USD tracking (`app/cost.py`, `GET /usage`)**: Counts tokens with `tiktoken`, tracks `input_tokens`, `output_tokens`, and `cost_usd` per message, per session, and per API key so spikes are visible immediately.
-- **User-initiated cancellation**: The **Stop generating** button aborts the stream client-side via `AbortController` when the user already has what they need.
-- **Production extensions**: Enforce daily/monthly hard USD budgets per key, add semantic/exact response caching, and set explicit `max_tokens` output caps per request.
+
+- Use sliding-window memory to limit the number of messages and tokens sent with each request.
+- Apply per-API-key rate limits to reduce excessive or abusive usage.
+- Choose a cost-efficient model appropriate for the task.
+- Track input/output tokens and estimated cost per message, session, and API key.
+- Set output-token limits and daily/monthly spending budgets for production use.
+- Cache repeated requests where safe and appropriate.
+
+## Security notes
+
+- Never commit `.env`, provider keys, passwords, or production credentials.
+- Use strong, unique API keys outside local development.
+- Serve the application over HTTPS in production.
+- Restrict CORS to trusted frontend origins.
+- Review logs to ensure they do not contain secrets or sensitive user content.
+
+## License
+
+Add the license selected for this project before distributing it publicly.
